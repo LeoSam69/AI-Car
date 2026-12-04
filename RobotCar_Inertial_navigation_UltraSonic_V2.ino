@@ -47,6 +47,7 @@ const int SERVO_SLIGHT_RIGHT_ANGLE = 72;
 
 // Distance & leg limits (cm) - ultrasonic sets drive distance dynamically
 const float FRONT_STOP_DISTANCE_CM = 26.0f;
+const float BYPASS_CLOSE_FRONT_CM = 16.0f;
 const float MIN_AVOID_STEP_CM = 12.0f;
 const float MAX_MEASURED_DRIVE_CM = 85.0f;
 const float MAX_SENSOR_RANGE_CM = 300.0f;
@@ -454,24 +455,23 @@ float getEffectiveHalfWidthCm(bool leftSideExposed)
     return leftSideExposed ? LEFT_HALF_WIDTH_CM : RIGHT_HALF_WIDTH_CM;
 }
 
-// Measures how far the robot can safely drive straight ahead using the ultrasonic sensor
 float measureSafeForwardDriveCm(bool leftSideExposed = true)
 {
-    moveServoSmoothly(SERVO_CENTER_ANGLE, 110);
+    moveServoSmoothly(SERVO_CENTER_ANGLE, 90);
     float measuredCm = readFilteredDistanceCm();
     float openDistCm = (measuredCm < 0.0f) ? MAX_SENSOR_RANGE_CM : measuredCm;
 
-    float extraLeftPad = leftSideExposed ? (LEFT_EXTRA_WIDTH_CM + LEFT_TURN_CLEARANCE_PAD_CM) : 0.0f;
-    float clearanceNeeded = getEffectiveHalfWidthCm(leftSideExposed) + CHASSIS_BUFFER_CM + PASSING_MARGIN_CM + extraLeftPad;
+    float extraLeftPad = leftSideExposed ? (LEFT_EXTRA_WIDTH_CM + 3.0f) : 0.0f;
+    float clearanceNeeded = getEffectiveHalfWidthCm(leftSideExposed) + CHASSIS_BUFFER_CM + extraLeftPad;
 
     float safeCm = openDistCm - clearanceNeeded;
-    if (safeCm < 0.0f)
-        safeCm = 0.0f;
+    if (safeCm < MIN_AVOID_STEP_CM)
+        safeCm = MIN_AVOID_STEP_CM;
     if (safeCm > MAX_MEASURED_DRIVE_CM)
         safeCm = MAX_MEASURED_DRIVE_CM;
 
     float goalDistCm = distanceToPointCm(posX, posY, currentTargetX, currentTargetY);
-    if (goalDistCm > 0.0f && safeCm > goalDistCm)
+    if (goalDistCm > MIN_AVOID_STEP_CM && safeCm > goalDistCm)
     {
         safeCm = goalDistCm;
     }
@@ -479,7 +479,6 @@ float measureSafeForwardDriveCm(bool leftSideExposed = true)
     return safeCm;
 }
 
-// Checks straight ahead (90 deg), wide left (132 deg) for +5 cm extra width, and slight right (72 deg)
 PreDriveBlockSide checkPreDriveBlockSide()
 {
     mecanumCar.Stop();
@@ -513,7 +512,6 @@ PreDriveBlockSide checkPreDriveBlockSide()
     return BLOCK_NONE;
 }
 
-// When the pre-drive check sees an obstacle, turn a little more away instead of turning back
 bool nudgeClearOfPreDriveObstacle()
 {
     for (int i = 0; i < MAX_PREDRIVE_NUDGES; i++)
@@ -549,124 +547,99 @@ bool nudgeClearOfPreDriveObstacle()
 }
 
 // =====================================================
-// Dimension-Aware & Coordinate-Guided Avoidance Planner
+// Single-Bypass Avoidance Planner & Leg Execution
 // =====================================================
 AvoidancePlan planAvoidanceManeuver()
 {
     AvoidancePlan plan;
     plan.valid = false;
     plan.turnLeft = true;
-    plan.turnAngleDeg = 90.0f;
-    plan.safeDriveCm = 0.0f;
+    plan.turnAngleDeg = 45.0f;
+    plan.safeDriveCm = 28.0f;
 
     mecanumCar.Stop();
     settleAfterTurn();
 
-    float dLeftFull = scanAngleCm(SERVO_MAX_ANGLE, 130);       // 180 deg (left)
-    float dLeftDiag = scanAngleCm(SERVO_LEFT_DIAG_ANGLE, 115); // 148 deg (further left for +5 cm side)
-    float dFront    = scanAngleCm(SERVO_CENTER_ANGLE, 110);    //  90 deg (center)
-    float dRightDiag= scanAngleCm(SERVO_RIGHT_DIAG_ANGLE, 110);//  45 deg (front-right)
-    float dRightFull= scanAngleCm(SERVO_MIN_ANGLE, 130);       //   0 deg (right)
+    float dLeftFull  = scanAngleCm(SERVO_MAX_ANGLE, 110);       // 180 deg (left)
+    float dLeftDiag  = scanAngleCm(SERVO_LEFT_DIAG_ANGLE, 100); // 148 deg (left + protrusion)
+    float dRightDiag = scanAngleCm(SERVO_RIGHT_DIAG_ANGLE, 95); //  45 deg (right)
+    float dRightFull = scanAngleCm(SERVO_MIN_ANGLE, 110);       //   0 deg (right)
 
-    moveServoSmoothly(SERVO_CENTER_ANGLE, 120);
+    moveServoSmoothly(SERVO_CENTER_ANGLE, 90);
 
-    float leftClearance90  = max(0.0f, dLeftFull - (LEFT_HALF_WIDTH_CM + CHASSIS_BUFFER_CM + PASSING_MARGIN_CM + LEFT_EXTRA_WIDTH_CM + LEFT_TURN_CLEARANCE_PAD_CM));
-    float leftClearance45  = max(0.0f, dLeftDiag - (LEFT_HALF_WIDTH_CM + CHASSIS_BUFFER_CM + PASSING_MARGIN_CM + LEFT_EXTRA_WIDTH_CM + LEFT_TURN_CLEARANCE_PAD_CM));
-    float rightClearance90 = max(0.0f, dRightFull - (RIGHT_HALF_WIDTH_CM + CHASSIS_BUFFER_CM + PASSING_MARGIN_CM));
-    float rightClearance45 = max(0.0f, dRightDiag - (RIGHT_HALF_WIDTH_CM + CHASSIS_BUFFER_CM + PASSING_MARGIN_CM));
+    float leftPad  = LEFT_HALF_WIDTH_CM + CHASSIS_BUFFER_CM + LEFT_EXTRA_WIDTH_CM;
+    float rightPad = RIGHT_HALF_WIDTH_CM + CHASSIS_BUFFER_CM;
+
+    float leftClear45  = max(0.0f, dLeftDiag - leftPad);
+    float leftClear90  = max(0.0f, dLeftFull - leftPad);
+    float rightClear45 = max(0.0f, dRightDiag - rightPad);
+    float rightClear90 = max(0.0f, dRightFull - rightPad);
 
     float currentHdg = getCurrentHeading();
-    float goalHdg = computeHeadingToPoint(posX, posY, currentTargetX, currentTargetY);
+    float goalHdg    = computeHeadingToPoint(posX, posY, currentTargetX, currentTargetY);
     float goalDistCm = distanceToPointCm(posX, posY, currentTargetX, currentTargetY);
 
-    float leftAngle45 = constrain(45.0f + LEFT_EXTRA_TURN_DEG, 45.0f, MAX_TURN_ANGLE_DEG);
-    float leftAngle90 = constrain(90.0f + LEFT_EXTRA_TURN_DEG, 90.0f, MAX_TURN_ANGLE_DEG);
+    float leftAngle45 = constrain(45.0f + (LEFT_EXTRA_TURN_DEG * 0.5f), 45.0f, MAX_TURN_ANGLE_DEG);
+    float leftAngle90 = constrain(90.0f + (LEFT_EXTRA_TURN_DEG * 0.5f), 90.0f, MAX_TURN_ANGLE_DEG);
 
     float hLeft45  = currentHdg + leftAngle45; normalizeHeadingValue(hLeft45);
     float hLeft90  = currentHdg + leftAngle90; normalizeHeadingValue(hLeft90);
     float hRight45 = currentHdg - 45.0f;      normalizeHeadingValue(hRight45);
     float hRight90 = currentHdg - 90.0f;      normalizeHeadingValue(hRight90);
 
-    float errLeft45  = fabs(shortestAngleDiffDeg(goalHdg, hLeft45));
-    float errLeft90  = fabs(shortestAngleDiffDeg(goalHdg, hLeft90));
-    float errRight45 = fabs(shortestAngleDiffDeg(goalHdg, hRight45));
-    float errRight90 = fabs(shortestAngleDiffDeg(goalHdg, hRight90));
+    float scoreLeft45  = (leftClear45 * 1.1f)  - (fabs(shortestAngleDiffDeg(goalHdg, hLeft45))  * 0.6f);
+    float scoreLeft90  = (leftClear90 * 1.0f)  - (fabs(shortestAngleDiffDeg(goalHdg, hLeft90))  * 0.6f);
+    float scoreRight45 = (rightClear45 * 1.1f) - (fabs(shortestAngleDiffDeg(goalHdg, hRight45)) * 0.6f);
+    float scoreRight90 = (rightClear90 * 1.0f) - (fabs(shortestAngleDiffDeg(goalHdg, hRight90)) * 0.6f);
 
-    float scoreLeft45  = (leftClearance45 * 1.15f)  - (errLeft45 * 0.65f);
-    float scoreLeft90  = (leftClearance90 * 1.00f)  - (errLeft90 * 0.65f);
-    float scoreRight45 = (rightClearance45 * 1.15f) - (errRight45 * 0.65f);
-    float scoreRight90 = (rightClearance90 * 1.00f) - (errRight90 * 0.65f);
+    float bestLeftScore  = max(scoreLeft45, scoreLeft90);
+    float bestRightScore = max(scoreRight45, scoreRight90);
 
-    float bestLeftScore  = (scoreLeft45 >= scoreLeft90) ? scoreLeft45 : scoreLeft90;
-    float bestRightScore = (scoreRight45 >= scoreRight90) ? scoreRight45 : scoreRight90;
-
-    bool hasLeftRoom  = (leftClearance45 >= MIN_AVOID_STEP_CM || leftClearance90 >= MIN_AVOID_STEP_CM);
-    bool hasRightRoom = (rightClearance45 >= MIN_AVOID_STEP_CM || rightClearance90 >= MIN_AVOID_STEP_CM);
-
-    if (hasLeftRoom && !hasRightRoom)
-        plan.turnLeft = true;
-    else if (hasRightRoom && !hasLeftRoom)
-        plan.turnLeft = false;
-    else
-        plan.turnLeft = (bestLeftScore >= bestRightScore);
+    plan.turnLeft = (bestLeftScore >= bestRightScore);
 
     if (plan.turnLeft)
     {
-        if (leftClearance45 >= MIN_AVOID_STEP_CM && scoreLeft45 >= scoreLeft90)
+        if (scoreLeft45 >= scoreLeft90)
         {
             plan.turnAngleDeg = leftAngle45;
-            plan.safeDriveCm = leftClearance45;
+            plan.safeDriveCm  = leftClear45;
         }
         else
         {
             plan.turnAngleDeg = leftAngle90;
-            plan.safeDriveCm = leftClearance90;
+            plan.safeDriveCm  = leftClear90;
         }
     }
     else
     {
-        if (rightClearance45 >= MIN_AVOID_STEP_CM && scoreRight45 >= scoreRight90)
+        if (scoreRight45 >= scoreRight90)
         {
             plan.turnAngleDeg = 45.0f;
-            plan.safeDriveCm = rightClearance45;
+            plan.safeDriveCm  = rightClear45;
         }
         else
         {
             plan.turnAngleDeg = 90.0f;
-            plan.safeDriveCm = rightClearance90;
+            plan.safeDriveCm  = rightClear90;
         }
     }
 
-    if (plan.safeDriveCm > MAX_MEASURED_DRIVE_CM)
-    {
-        plan.safeDriveCm = MAX_MEASURED_DRIVE_CM;
-    }
-
-    if (goalDistCm > 0.0f && plan.safeDriveCm > goalDistCm)
+    plan.safeDriveCm = constrain(plan.safeDriveCm, MIN_AVOID_STEP_CM, MAX_MEASURED_DRIVE_CM);
+    if (goalDistCm > MIN_AVOID_STEP_CM && plan.safeDriveCm > goalDistCm)
     {
         plan.safeDriveCm = goalDistCm;
     }
 
-    (void)dFront;
-    plan.valid = (plan.safeDriveCm >= MIN_AVOID_STEP_CM);
+    plan.valid = true;
     return plan;
 }
 
-// Measures open distance along `desiredHeadingDeg` with ultrasonic and drives that distance using RAW_CM_PER_SECOND
 void driveUltrasonicMeasuredLeg(float fallbackDistanceCm, float desiredHeadingDeg)
 {
     alignToHeading(desiredHeadingDeg, 3.0f);
+    moveServoSmoothly(SERVO_CENTER_ANGLE, 80);
 
-    if (!nudgeClearOfPreDriveObstacle())
-    {
-        return;
-    }
-
-    float measuredSafeCm = measureSafeForwardDriveCm(true);
-    float targetDistanceCm = (measuredSafeCm >= MIN_AVOID_STEP_CM) ? measuredSafeCm : fallbackDistanceCm;
-    if (targetDistanceCm <= 0.0f)
-        return;
-
+    float targetDistanceCm = constrain(fallbackDistanceCm, MIN_AVOID_STEP_CM, MAX_MEASURED_DRIVE_CM);
     unsigned long maxDurationMs = (unsigned long)((targetDistanceCm / RAW_CM_PER_SECOND) * 1000.0f);
     unsigned long startTime = millis();
     unsigned long lastUpdate = millis();
@@ -697,11 +670,11 @@ void driveUltrasonicMeasuredLeg(float fallbackDistanceCm, float desiredHeadingDe
         correctDrivingToHeading(desiredHeadingDeg);
         mecanumCar.Advance();
 
-        if (drivenCm >= 6.0f && currentServoAngle == SERVO_CENTER_ANGLE && (now - lastFrontCheck >= 110))
+        if (drivenCm >= 8.0f && (now - lastFrontCheck >= 140))
         {
             lastFrontCheck = now;
-            float frontDist = readFilteredDistanceCm();
-            if (frontDist > 0.0f && frontDist < FRONT_STOP_DISTANCE_CM)
+            float frontDist = getSingleRawDistanceCm();
+            if (frontDist > 0.0f && frontDist < BYPASS_CLOSE_FRONT_CM)
             {
                 mecanumCar.Stop();
                 settleAfterTurn();
@@ -720,46 +693,19 @@ void driveUltrasonicMeasuredLeg(float fallbackDistanceCm, float desiredHeadingDe
 
 void avoidObstacle(int depth)
 {
-    if (depth > MAX_AVOID_DEPTH)
-        return;
+    (void)depth;
 
     AvoidancePlan plan = planAvoidanceManeuver();
-    if (!plan.valid)
-    {
-        float currentHdg = getCurrentHeading();
-        float goalHdg = computeHeadingToPoint(posX, posY, currentTargetX, currentTargetY);
-        float hL = currentHdg + (90.0f + LEFT_EXTRA_TURN_DEG); normalizeHeadingValue(hL);
-        float hR = currentHdg - 90.0f;                         normalizeHeadingValue(hR);
-
-        if (fabs(shortestAngleDiffDeg(goalHdg, hL)) <= fabs(shortestAngleDiffDeg(goalHdg, hR)))
-            turnLeftDegrees(90.0f + LEFT_EXTRA_TURN_DEG);
-        else
-            turnRightDegrees(90.0f);
-
-        driveUltrasonicMeasuredLeg(MIN_AVOID_STEP_CM, getCurrentHeading());
-    }
+    if (plan.turnLeft)
+        turnLeftDegrees(plan.turnAngleDeg);
     else
-    {
-        if (plan.turnLeft)
-            turnLeftDegrees(plan.turnAngleDeg);
-        else
-            turnRightDegrees(plan.turnAngleDeg);
+        turnRightDegrees(plan.turnAngleDeg);
 
-        driveUltrasonicMeasuredLeg(plan.safeDriveCm, getCurrentHeading());
-    }
-
-    // Check straight ahead after the leg: avoid again if still blocked, otherwise re-aim to waypoint
-    moveServoSmoothly(SERVO_CENTER_ANGLE, 110);
-    float aheadDist = readFilteredDistanceCm();
-    if (aheadDist > 0.0f && aheadDist < FRONT_STOP_DISTANCE_CM && depth < MAX_AVOID_DEPTH)
-    {
-        avoidObstacle(depth + 1);
-        return;
-    }
+    driveUltrasonicMeasuredLeg(plan.safeDriveCm, getCurrentHeading());
 
     float nextGoalHeading = computeHeadingToPoint(posX, posY, currentTargetX, currentTargetY);
     alignToHeading(nextGoalHeading, 4.0f);
-    moveServoSmoothly(SERVO_CENTER_ANGLE, 110);
+    moveServoSmoothly(SERVO_CENTER_ANGLE, 80);
 }
 
 // =====================================================
@@ -839,10 +785,10 @@ void driveToWaypoint(float targetX, float targetY)
             correctDrivingToHeading(desiredHeading);
             mecanumCar.Advance();
 
-            if (currentServoAngle == SERVO_CENTER_ANGLE && (now - lastFrontCheck >= 110))
+            if (currentServoAngle == SERVO_CENTER_ANGLE && (now - lastFrontCheck >= 130))
             {
                 lastFrontCheck = now;
-                float frontDistCm = readFilteredDistanceCm();
+                float frontDistCm = getSingleRawDistanceCm();
                 if (frontDistCm > 0.0f && frontDistCm < FRONT_STOP_DISTANCE_CM)
                 {
                     mecanumCar.Stop();
@@ -896,8 +842,9 @@ void loop()
     if (hasRun)
         return;
 
-    driveToWaypoint(0.0f, 150.0f);
-    driveToWaypoint(0.0f, 0.0f);
+    driveToWaypoint(0.0f, 200.0f);
+    driveToWaypoint(100.0f, 200.0f);
+    driveToWaypoint(100.0f, 0.0f);
 
     hasRun = true;
 }
