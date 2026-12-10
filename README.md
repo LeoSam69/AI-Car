@@ -1,84 +1,145 @@
-# EspUsbHostUSBSerial
+# AI Car — Intelligent 4WD Mecanum Robot
 
-> 日本語版: [README.ja.md](README.ja.md)
+An autonomous robotics project integrating LiDAR-based obstacle detection, inertial navigation, embedded systems, and AI-assisted interaction.
 
-Bridges a USB serial device to the ESP32's UART, forwarding data bidirectionally between Serial and the USB serial port.
+The project is being developed around an **ESP32-P4 main controller** and an **Arduino-based motor controller**, with the goal of creating a modular robot capable of understanding its surroundings and navigating intelligently.
 
-Supported device types are detected automatically by VID:
+## Project Overview
 
-| Type | Examples |
-|------|---------|
-| CDC ACM | Microcontroller dev boards (Arduino, ESP32, etc.), modems |
-| FTDI (VCP) | FT232R, FT231X, and other FTDI chips |
-| CP210x (VCP) | Silicon Labs CP2102, CP2104, etc. |
-| CH34x (VCP) | CH340, CH341, etc. |
+The AI Car combines multiple embedded systems and sensors to improve robotic navigation and interaction.
 
-## Hardware
+### Key Features
 
-- ESP32-S3 (or another board supported by Arduino-ESP32 USB Host)
-- USB serial device (any of the supported types above)
+- **Mecanum wheel movement:** Omnidirectional movement using a 4WD mecanum platform.
+- **LiDAR integration:** 360° distance scanning using the RPLIDAR C1.
+- **Inertial navigation:** Motion and orientation data using an IMU and magnetometer.
+- **Obstacle avoidance:** Combining sensor information to detect obstacles and support navigation decisions.
+- **AI camera:** ESP32-S3-based camera and audio experiments for future intelligent interaction.
+- **Modular architecture:** Separate firmware for sensing, navigation, and AI-related functionality.
 
-## What it does
+> Development status: Features are being integrated and tested incrementally. Not every planned capability is complete.
 
-- Forwards all data received from the USB serial device to `Serial` (UART)
-- Forwards all data typed in the Serial monitor to the USB serial device
-- Uses `EspUsbHostCdcSerial` — an Arduino `Stream`/`Print`-compatible wrapper
+## System Architecture
 
-> **Note:** The sketch has a 5-second startup delay (`delay(5000)`) to allow the Serial monitor to connect before printing the startup message.
+The planned architecture separates high-level processing from motor control.
 
-## Key APIs
+| Component | Responsibility |
+|---|---|
+| ESP32-P4 | Main controller and LiDAR processing |
+| Arduino / Keyestudio board | Motor control and existing robot functions |
+| RPLIDAR C1 | 360° distance measurements |
+| IMU and magnetometer | Motion and orientation measurements |
+| ESP32-S3 AI Camera | Camera and audio processing experiments |
+| 4WD Mecanum chassis | Omnidirectional movement |
 
-- `EspUsbHostCdcSerial CdcSerial(usb)` — creates a serial stream bound to the `EspUsbHost` instance
-- `CdcSerial.begin(baud)` — initializes the serial port at the given baud rate
-- `CdcSerial.setRxBufferSize(bytes)` — resizes the receive ring (commented out in the sketch; see below)
-- `CdcSerial.available()` / `CdcSerial.read()` — receive data from the USB device
-- `CdcSerial.write(data)` — send data to the USB device
-- `usb.onDeviceConnected(callback)` — notified when a device connects
+### Data Flow
 
-## Receive buffer size
+1. The LiDAR collects distance measurements.
+2. The ESP32-P4 processes the LiDAR information.
+3. Processed sensor information is intended to be communicated to the motor controller.
+4. The motor controller operates the mecanum motors.
+5. Navigation logic uses available sensor information to support obstacle avoidance.
 
-Incoming bytes are stored in a ring buffer that the USB client task fills and `read()` drains. It holds 512 bytes by default, and when it overflows the oldest byte is dropped without any error — the symptom is missing or garbled data, not a failure return.
+## Repository Structure
 
-512 bytes is about 5.5 ms of traffic at 921600 baud and about 44 ms at 115200, so it runs out whenever `loop()` cannot drain it in time (a blocking WiFi call, an SD write, a display refresh) or when the device sends in bursts (a GPS emitting a second of NMEA at once, a boot-time log dump). If you see loss, enlarge the ring — the sketch has the call ready, commented out:
-
-```cpp
-// CdcSerial.setRxBufferSize(8192);
-CdcSerial.begin(115200);
+```text
+AI-Car/
+│
+├── firmware/
+│   ├── ai_camera/
+│   │   ├── ESP32_S3_code.ino
+│   │   ├── camera.h
+│   │   └── wav_header.h
+│   │
+│   ├── lidar/
+│   │   ├── lidar.ino
+│   │   └── lidar_copy_final.ino
+│   │
+│   └── navigation/
+│       ├── RobotCar_Inertial_navigation_LIDAR.ino
+│       └── RobotCar_Inertial_navigation_UltraSonic_V2.ino
+│
+├── hardware/
+│
+├── docs/
+│   └── PROJECT_PLAN.md
+│
+├── images/
+│   └── RobotCar_Inertial_navigationV2_FlowChart.drawio.png
+│
+├── README.md
+├── README.ja.md
+└── sketch.yaml
 ```
 
-It allocates from the heap, so it must be called before `begin()` (or after `end()`) — the USB client task writes into the ring while the port is attached. It returns `false` if the port is attached, if the size is below 2, or if the allocation fails. `CdcSerial.rxBufferSize()` reports the current size.
+## Firmware
 
-Changing the compile-time default instead is possible but not recommended; see the "USB serial (CDC ACM and VCP)" section of the [main README](../../../README.md).
+### AI Camera
 
-## Expected Serial output
+Location: `firmware/ai_camera/`
 
-```
-EspUsbHost USB serial example start
-connected: device: address=1 portId=0x01 vid=0403 pid=6001 class=0x00(Device) speed=full product="FT232R USB UART"
-```
+Contains the ESP32-S3 camera and audio-related firmware.
 
-After connection, any data sent from the USB serial device appears in the Serial monitor, and any text typed in the Serial monitor is forwarded to the USB device.
+### LiDAR
 
-## Walkthrough and checks
+Location: `firmware/lidar/`
 
-### Before running
+Contains the standalone LiDAR firmware experiments.
 
-Bridge a USB serial peripheral to the board diagnostic serial port. Follow the hardware and dependency requirements above, select the board and the example's profile, and locate the diagnostic Serial connection. [Example workflow](../../../docs/example-workflow.md) explains installation, connectors, USB roles and the difference between startup and a usable peer.
+### Navigation
 
-### Follow the code
+Location: `firmware/navigation/`
 
-`CdcSerial.begin()` sets the peripheral serial settings; `usb.begin()` starts the host. `loop()` drains each direction independently. Test one character in each direction, then a burst; this simple bridge does not preserve unsent data when a write fails and is not a reliable framed transport.
+Contains the robot navigation sketches, including LiDAR-assisted and ultrasonic-based navigation.
 
-### API use and adaptation
+## Navigation Flowchart
 
-Keep three layers separate: the board's diagnostic Serial, the USB transport, and the peripheral UART settings. A baud value configures line coding or a serial converter; it is not USB bus speed. `available()`/`read()` expose bytes already received, while `write()` reports accepted bytes. A successful write does not prove that a device parsed a whole command.
+The following diagram illustrates the robot's navigation concept.
 
-For a real bridge, retain any unsent suffix and define framing and timeout rules. Drain receive buffers regularly; enlarging a finite ring only absorbs bursts and cannot fix a permanently slower consumer. Optional `setRxBufferSize()` belongs before that wrapper's `begin()`, and its failure needs handling. Rebind on reconnect rather than assuming a stable USB address.
+![Robot Car Navigation Flowchart](images/RobotCar_Inertial_navigationV2_FlowChart.drawio.png)
 
-### Verify one change at a time
+## Development Environment
 
-Run the unchanged example first and compare the operation above with its logs or host application. Test the peer absent and then connected; note which stage succeeds instead of expecting the final result immediately. Reset to the original configuration before changing one pin, format or command. The demonstration's error logging is not a general retry or recovery policy.
+The project uses:
 
-- [Sketch](EspUsbHostUSBSerial.ino)
-- [All examples](../../README.md)
-- [Example workflow](../../../docs/example-workflow.md)
+- Arduino IDE
+- Arduino-ESP32 core
+- ESP32-P4 development board
+- ESP32-S3 development board
+- Arduino / Keyestudio motor controller
+- Git and GitHub
+
+The Arduino board configuration and build profiles are documented in `sketch.yaml`.
+
+### Dependencies
+
+The navigation firmware uses libraries including:
+
+- `MecanumCar_v2`
+- `ICM20600`
+- `AK09918`
+- Arduino `Wire`
+- Arduino `Servo` (ultrasonic navigation sketch)
+
+Install the required libraries and select the appropriate board before compiling each sketch.
+
+## Project Roadmap
+
+See [PROJECT_PLAN.md](docs/PROJECT_PLAN.md) for the development plan.
+
+Planned development areas include:
+
+- Improving inertial navigation.
+- Integrating LiDAR measurements into navigation.
+- Improving obstacle detection and avoidance.
+- Integrating camera-based perception.
+- Developing AI-assisted voice interaction.
+- Improving communication between the ESP32-P4 and motor controller.
+
+## Contributing
+
+This is an ongoing robotics development project. Suggestions, testing, and improvements are welcome.
+
+## License
+
+A license has not yet been specified. Please check back for licensing information.
